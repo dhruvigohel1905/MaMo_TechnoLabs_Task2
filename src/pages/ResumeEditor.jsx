@@ -22,6 +22,13 @@ const ResumeEditor = () => {
   const [suggestedSkills, setSuggestedSkills] = useState([]);
   const [showSkillsModal, setShowSkillsModal] = useState(false);
 
+  // ATS Scanner State
+  const [atsLoading, setAtsLoading] = useState(false);
+  const [atsResult, setAtsResult] = useState(null);
+  const [jobDescription, setJobDescription] = useState('');
+
+  const [isDirty, setIsDirty] = useState(false);
+
   // Resume Data State
   const [resumeData, setResumeData] = useState({
     personalInfo: {
@@ -41,6 +48,36 @@ const ResumeEditor = () => {
   });
 
   const [skillInput, setSkillInput] = useState('');
+
+  // Debounced Auto-Save to Server
+  useEffect(() => {
+    if (loading || !id || !isDirty) return;
+
+    const delayDebounceFn = setTimeout(async () => {
+      try {
+        await resumeAPI.update(id, resumeData);
+        setIsDirty(false);
+        console.log('Resume auto-saved successfully.');
+      } catch (error) {
+        console.error('Auto-save failed:', error);
+      }
+    }, 2000); // 2 seconds delay
+
+    return () => clearTimeout(delayDebounceFn);
+  }, [resumeData, id, loading, isDirty]);
+
+  // Warn user on window unload if they have unsaved changes
+  useEffect(() => {
+    const handleBeforeUnload = (e) => {
+      if (isDirty) {
+        e.preventDefault();
+        e.returnValue = 'You have unsaved changes. Are you sure you want to leave?';
+        return e.returnValue;
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isDirty]);
 
   // Fetch Resume Data if ID is present
   useEffect(() => {
@@ -77,6 +114,7 @@ const ResumeEditor = () => {
   // Handle Input Changes
   const handlePersonalInfoChange = (e) => {
     const { name, value } = e.target;
+    setIsDirty(true);
     setResumeData((prev) => ({
       ...prev,
       personalInfo: {
@@ -88,6 +126,7 @@ const ResumeEditor = () => {
 
   const handleSummaryChange = (e) => {
     const { value } = e.target;
+    setIsDirty(true);
     setResumeData((prev) => ({
       ...prev,
       summary: value,
@@ -96,6 +135,7 @@ const ResumeEditor = () => {
 
   // List Item handlers
   const handleListItemChange = (section, index, field, value) => {
+    setIsDirty(true);
     setResumeData((prev) => {
       const newList = [...prev[section]];
       newList[index] = { ...newList[index], [field]: value };
@@ -104,6 +144,7 @@ const ResumeEditor = () => {
   };
 
   const addListItem = (section, defaultValue) => {
+    setIsDirty(true);
     setResumeData((prev) => ({
       ...prev,
       [section]: [...prev[section], defaultValue],
@@ -111,6 +152,7 @@ const ResumeEditor = () => {
   };
 
   const removeListItem = (section, index) => {
+    setIsDirty(true);
     setResumeData((prev) => ({
       ...prev,
       [section]: prev[section].filter((_, idx) => idx !== index),
@@ -120,22 +162,52 @@ const ResumeEditor = () => {
   // Skills handlers
   const handleAddSkill = (e) => {
     e.preventDefault();
-    const clean = skillInput.trim();
-    if (!clean) return;
+    const cleanInput = skillInput.trim();
+    if (!cleanInput) return;
 
-    if (resumeData.skills.includes(clean)) {
-      showToast('Skill already added', 'warning');
+    // Define categories to filter out from tags
+    const categoriesToFilter = [
+      'languages', 'web development', 'development', 'databases', 'database', 
+      'embedded systems', 'embedded', 'tools & platforms', 'tools', 'platforms', 
+      'core cs', 'core', 'computer science', 'skills', 'skillset', 'frameworks',
+      'libraries', 'technologies', 'expertises', 'expertise'
+    ];
+
+    // Normalize: replace bullets, semicolons, colons, and newlines with commas
+    const normalized = cleanInput
+      .replace(/[\u2022\u25cf\u25aa\u25fe•●▪▪■*#-]/g, ',')
+      .replace(/[\n\r;:]+/g, ',');
+      
+    const newSkills = normalized
+      .split(',')
+      .map(s => s.trim())
+      .filter(s => s && s.length > 0 && s.length < 40)
+      .filter(s => !categoriesToFilter.includes(s.toLowerCase()));
+
+    if (newSkills.length === 0) {
+      showToast('Please enter a valid skill', 'warning');
       return;
     }
 
+    // Filter out skills that are already in the resume
+    const uniqueNewSkills = newSkills.filter(s => !resumeData.skills.includes(s));
+
+    if (uniqueNewSkills.length === 0) {
+      showToast('Skill(s) already added', 'warning');
+      return;
+    }
+
+    setIsDirty(true);
     setResumeData((prev) => ({
       ...prev,
-      skills: [...prev.skills, clean],
+      skills: [...prev.skills, ...uniqueNewSkills],
     }));
     setSkillInput('');
+    showToast(`Added ${uniqueNewSkills.length} skill(s) successfully!`, 'success');
   };
 
   const handleRemoveSkill = (skillToRemove) => {
+    setIsDirty(true);
     setResumeData((prev) => ({
       ...prev,
       skills: prev.skills.filter((s) => s !== skillToRemove),
@@ -159,6 +231,7 @@ const ResumeEditor = () => {
         education: resumeData.education,
       });
 
+      setIsDirty(true);
       setResumeData((prev) => ({
         ...prev,
         summary: response.data.summary,
@@ -198,11 +271,44 @@ const ResumeEditor = () => {
       showToast('Skill already in your resume', 'info');
       return;
     }
+    setIsDirty(true);
     setResumeData((prev) => ({
       ...prev,
       skills: [...prev.skills, skill],
     }));
     showToast(`Added ${skill}`, 'success');
+  };
+
+  // Run AI ATS analysis
+  const handleRunAtsAnalysis = async () => {
+    // Check if resume has some minimal details
+    const hasName = resumeData.personalInfo.fullName && resumeData.personalInfo.fullName.trim() !== '' && resumeData.personalInfo.fullName !== 'New Resume';
+    if (!hasName) {
+      showToast('Please add your full name under Personal Information and save the draft first.', 'warning');
+      return;
+    }
+
+    try {
+      setAtsLoading(true);
+      showToast('Running AI ATS compatibility check...', 'info');
+
+      const response = await aiAPI.analyzeATS({
+        resumeData,
+        jobDescription,
+      });
+
+      if (response.data.success) {
+        setAtsResult(response.data.analysis);
+        showToast('AI ATS Analysis completed successfully!', 'success');
+      } else {
+        showToast('Failed to analyze resume.', 'error');
+      }
+    } catch (error) {
+      console.error('ATS Analysis Error:', error);
+      showToast(error.response?.data?.message || 'Failed to complete ATS scan.', 'error');
+    } finally {
+      setAtsLoading(false);
+    }
   };
 
   // Save Resume to Server
@@ -216,9 +322,11 @@ const ResumeEditor = () => {
       setSaveLoading(true);
       if (id) {
         await resumeAPI.update(id, resumeData);
+        setIsDirty(false);
         showToast('Resume saved successfully!', 'success');
       } else {
         const response = await resumeAPI.create(resumeData);
+        setIsDirty(false);
         showToast('Resume created successfully!', 'success');
         navigate(`/resume/edit/${response.data.data._id}`);
       }
@@ -232,6 +340,7 @@ const ResumeEditor = () => {
 
   const handleTemplateChange = (e) => {
     const newTemplate = e.target.value;
+    setIsDirty(true);
     setResumeData((prev) => ({
       ...prev,
       selectedTemplate: newTemplate,
@@ -335,19 +444,30 @@ const ResumeEditor = () => {
         <div className="w-full lg:w-1/2 flex flex-col border-r border-white/5 bg-[#0b0f19] overflow-y-auto">
           {/* Tab Navigation */}
           <div className="flex border-b border-white/5 text-sm overflow-x-auto whitespace-nowrap scrollbar-none sticky top-0 bg-[#0b0f19] z-20">
-            {['personal', 'summary', 'experience', 'projects', 'education', 'skills'].map((tab) => (
-              <button
-                key={tab}
-                onClick={() => setActiveTab(tab)}
-                className={`py-4 px-6 font-bold text-xs uppercase tracking-wider border-b-2 transition-all ${
-                  activeTab === tab
-                    ? 'border-primary-500 text-white bg-white/[0.02]'
-                    : 'border-transparent text-gray-400 hover:text-white hover:bg-white/[0.01]'
-                }`}
-              >
-                {tab}
-              </button>
-            ))}
+            {['personal', 'summary', 'experience', 'projects', 'education', 'skills', 'atsAnalyzer'].map((tab) => {
+              const displayNames = {
+                personal: 'Personal',
+                summary: 'Summary',
+                experience: 'Experience',
+                projects: 'Projects',
+                education: 'Education',
+                skills: 'Skills',
+                atsAnalyzer: 'AI ATS Scanner'
+              };
+              return (
+                <button
+                  key={tab}
+                  onClick={() => setActiveTab(tab)}
+                  className={`py-4 px-6 font-bold text-xs uppercase tracking-wider border-b-2 transition-all ${
+                    activeTab === tab
+                      ? 'border-primary-500 text-white bg-white/[0.02]'
+                      : 'border-transparent text-gray-400 hover:text-white hover:bg-white/[0.01]'
+                  }`}
+                >
+                  {displayNames[tab] || tab}
+                </button>
+              );
+            })}
           </div>
 
           {/* Form Content */}
@@ -750,6 +870,205 @@ const ResumeEditor = () => {
                     </div>
                   )}
                 </div>
+              </div>
+            )}
+
+            {/* ATS Analyzer Form */}
+            {activeTab === 'atsAnalyzer' && (
+              <div className="space-y-6">
+                <div className="flex justify-between items-center">
+                  <h3 className="text-lg font-bold text-white font-sans">AI ATS Resume Analyzer</h3>
+                  <button
+                    onClick={handleRunAtsAnalysis}
+                    disabled={atsLoading}
+                    className="flex items-center gap-1.5 py-2 px-4 rounded-lg text-xs font-bold bg-primary-600 hover:bg-primary-500 text-white shadow shadow-primary-950/20 hover:scale-[1.02] active:scale-[0.98] transition-all disabled:opacity-50"
+                  >
+                    {atsLoading ? (
+                      <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin"></div>
+                    ) : (
+                      <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" />
+                      </svg>
+                    )}
+                    Run ATS Scan
+                  </button>
+                </div>
+                <p className="text-xs text-gray-400">
+                  Scan your resume with AI to verify compatibility with Applicant Tracking Systems (ATS). You can optionally paste a target Job Description to receive highly tailored matching recommendations.
+                </p>
+
+                {/* Target Job Description Area */}
+                <div className="space-y-2">
+                  <label className="block text-xs font-semibold text-gray-400">Target Job Description (Optional)</label>
+                  <textarea
+                    className="w-full min-h-[120px] p-3 rounded-lg text-xs glass-input font-medium leading-relaxed"
+                    placeholder="Paste the job description here to optimize your resume for it..."
+                    value={jobDescription}
+                    onChange={(e) => setJobDescription(e.target.value)}
+                  />
+                </div>
+
+                {/* Loading state message */}
+                {atsLoading && (
+                  <div className="p-8 rounded-xl border border-primary-500/20 bg-primary-950/5 flex flex-col items-center justify-center gap-3 animate-pulse">
+                    <div className="w-8 h-8 border-3 border-primary-500 border-t-transparent rounded-full animate-spin"></div>
+                    <p className="text-xs text-primary-400 font-bold">Scanning resume fields, checking formatting and extracting keywords...</p>
+                  </div>
+                )}
+
+                {/* Result Display */}
+                {!atsLoading && atsResult && (
+                  <div className="space-y-6 animate-in fade-in slide-in-from-bottom-2 duration-300">
+                    
+                    {/* Score Section */}
+                    <div className="p-6 rounded-xl border border-white/5 bg-white/[0.01] flex flex-col md:flex-row items-center gap-6">
+                      
+                      {/* circular score meter */}
+                      <div className="relative w-28 h-28 flex items-center justify-center">
+                        <svg className="w-full h-full transform -rotate-90">
+                          {/* Background Track */}
+                          <circle
+                            cx="56"
+                            cy="56"
+                            r="48"
+                            strokeWidth="8"
+                            stroke="rgba(255,255,255,0.05)"
+                            fill="transparent"
+                          />
+                          {/* Progress Circle */}
+                          <circle
+                            cx="56"
+                            cy="56"
+                            r="48"
+                            strokeWidth="8"
+                            stroke={
+                              atsResult.score >= 80 
+                                ? '#10b981' // Green
+                                : atsResult.score >= 60 
+                                  ? '#f59e0b' // Yellow
+                                  : '#ef4444' // Red
+                            }
+                            strokeDasharray={2 * Math.PI * 48}
+                            strokeDashoffset={2 * Math.PI * 48 * (1 - atsResult.score / 100)}
+                            strokeLinecap="round"
+                            fill="transparent"
+                            className="transition-all duration-1000 ease-out"
+                          />
+                        </svg>
+                        <div className="absolute flex flex-col items-center">
+                          <span className="text-2xl font-black text-white">{atsResult.score}</span>
+                          <span className="text-[9px] text-gray-500 font-bold uppercase tracking-wider">ATS Score</span>
+                        </div>
+                      </div>
+
+                      {/* Summary Analysis */}
+                      <div className="flex-grow space-y-2 text-center md:text-left">
+                        <h4 className="text-sm font-extrabold text-white">AI Compatibility Assessment</h4>
+                        <p className="text-xs text-gray-400 font-medium leading-relaxed">
+                          {atsResult.analysis}
+                        </p>
+                      </div>
+
+                    </div>
+
+                    {/* Key Strengths & Weaknesses */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {/* Strengths */}
+                      <div className="p-4 rounded-xl border border-emerald-500/10 bg-emerald-950/5 space-y-3">
+                        <h5 className="text-xs font-bold text-emerald-400 uppercase tracking-widest flex items-center gap-1.5">
+                          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                          </svg>
+                          Key Strengths
+                        </h5>
+                        <ul className="space-y-2">
+                          {atsResult.strengths?.map((str, idx) => (
+                            <li key={idx} className="text-xs text-gray-300 font-medium flex items-start gap-1.5">
+                              <span className="text-emerald-500 mt-0.5">•</span>
+                              {str}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+
+                      {/* Weaknesses / Improvements */}
+                      <div className="p-4 rounded-xl border border-amber-500/10 bg-amber-950/5 space-y-3">
+                        <h5 className="text-xs font-bold text-amber-400 uppercase tracking-widest flex items-center gap-1.5">
+                          <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+                          </svg>
+                          Areas to Improve
+                        </h5>
+                        <ul className="space-y-2">
+                          {atsResult.weaknesses?.map((weak, idx) => (
+                            <li key={idx} className="text-xs text-gray-300 font-medium flex items-start gap-1.5">
+                              <span className="text-amber-500 mt-0.5">•</span>
+                              {weak}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+
+                    {/* Suggestions */}
+                    <div className="p-4 rounded-xl border border-white/5 bg-white/[0.01] space-y-3">
+                      <h5 className="text-xs font-bold text-white uppercase tracking-widest flex items-center gap-1.5">
+                        <svg className="w-4 h-4 text-primary-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                        </svg>
+                        Actionable Recommendations
+                      </h5>
+                      <ul className="space-y-2">
+                        {atsResult.suggestions?.map((sug, idx) => (
+                          <li key={idx} className="text-xs text-gray-300 font-medium flex items-start gap-2">
+                            <span className="text-primary-500 font-extrabold">{idx + 1}.</span>
+                            {sug}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    {/* Missing Keywords & Formatting */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {/* Keywords */}
+                      <div className="p-4 rounded-xl border border-white/5 bg-white/[0.01] space-y-3">
+                        <h5 className="text-xs font-bold text-gray-300 uppercase tracking-widest flex items-center gap-1.5">
+                          <svg className="w-4 h-4 text-indigo-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M7 20l4-16m2 16l4-16M6 9h14M4 15h14" />
+                          </svg>
+                          Key Industry Keywords
+                        </h5>
+                        <p className="text-[10px] text-gray-500">Integrate these keywords to increase search match scores:</p>
+                        <div className="flex flex-wrap gap-1.5 pt-1">
+                          {atsResult.missingKeywords?.map((kw, idx) => (
+                            <span key={idx} className="text-[10px] bg-indigo-950/40 border border-indigo-500/20 text-indigo-400 px-2.5 py-1 rounded font-extrabold uppercase">
+                              {kw}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Formatting Feedback */}
+                      <div className="p-4 rounded-xl border border-white/5 bg-white/[0.01] space-y-3">
+                        <h5 className="text-xs font-bold text-gray-300 uppercase tracking-widest flex items-center gap-1.5">
+                          <svg className="w-4 h-4 text-sky-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16m-7 6h7" />
+                          </svg>
+                          Layout & Formatting Rules
+                        </h5>
+                        <ul className="space-y-2">
+                          {atsResult.formattingFeedback?.map((fmt, idx) => (
+                            <li key={idx} className="text-xs text-gray-300 font-medium flex items-start gap-1.5">
+                              <span className="text-sky-500 mt-0.5">✓</span>
+                              {fmt}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    </div>
+
+                  </div>
+                )}
               </div>
             )}
           </div>

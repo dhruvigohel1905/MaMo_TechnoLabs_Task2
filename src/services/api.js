@@ -47,6 +47,7 @@ export const resumeAPI = {
 export const aiAPI = {
   generateSummary: (data) => API.post('/ai/generate-summary', data),
   suggestSkills: (data) => API.post('/ai/suggest-skills', data),
+  analyzeATS: (data) => API.post('/ai/analyze-ats', data),
 };
 
 export default API;
